@@ -31,7 +31,8 @@
         window.__tokmonWinHide = null;
       }
     } catch (e) { }
-    var olds = document.querySelectorAll(".tokmon-root,.tokmon-panel,.tokmon-tip");
+    closeTurnCard();
+    var olds = document.querySelectorAll(".tokmon-root,.tokmon-panel,.tokmon-tip,.tokmon-turn,.tokmon-turn-card");
     for (var i = 0; i < olds.length; i++) olds[i].remove();
     /* instances 与 __tokmonInstances 是同一数组引用，必须原地遍历/清空 */
     try {
@@ -344,6 +345,23 @@
     ".tokmon-tip-legend-cur .tokmon-tip-legend-label{color:var(--color-foreground,#e9edf4);font-weight:600}" +
     ".tokmon-tip-legend-range{margin-left:auto;color:var(--color-foreground-subtle,#8791a3);font-variant-numeric:tabular-nums}" +
     "@keyframes tokmon-p{0%,100%{opacity:1}50%{opacity:.45}}" +
+    /* 每轮用量小条：挂在助手消息操作栏里，随操作栏 hover 显现 */
+    ".tokmon-turn{display:inline-flex;align-items:center;gap:4px;margin-left:8px;" +
+    "font-size:11px;color:var(--color-foreground-subtle,#8791a3);cursor:pointer;" +
+    "padding:1px 6px;border-radius:6px;white-space:nowrap;" +
+    "font-variant-numeric:tabular-nums;transition:background .12s,color .12s}" +
+    ".tokmon-turn:hover{background:var(--color-hover,rgba(255,255,255,.08));color:var(--color-foreground,#e9edf4)}" +
+    ".tokmon-turn svg{opacity:.8}" +
+    /* 每轮用量详情卡片 */
+    ".tokmon-turn-card{position:fixed;z-index:9999;min-width:230px;max-width:300px;" +
+    "font-size:12px;line-height:1.55;color:var(--color-foreground,#e9edf4);" +
+    "background:var(--color-background,#12151d);border:1px solid var(--color-border,rgba(255,255,255,.1));" +
+    "border-radius:12px;padding:11px 13px;box-shadow:0 16px 40px rgba(0,0,0,.48);" +
+    "font-variant-numeric:tabular-nums}" +
+    ".tokmon-turn-card .tc-head{display:flex;justify-content:space-between;gap:14px;font-weight:600;" +
+    "padding-bottom:7px;margin-bottom:7px;border-bottom:1px solid var(--color-border,rgba(255,255,255,.1))}" +
+    ".tokmon-turn-card .tc-row{display:flex;justify-content:space-between;gap:16px}" +
+    ".tokmon-turn-card .tc-row span:first-child{color:var(--color-foreground-subtle,#8791a3)}" +
     /* 明细浮层 */
     ".tokmon-panel{position:fixed;z-index:60;min-width:250px;max-width:min(420px,92vw);" +
     "font-size:12px;line-height:1.5;color:var(--color-foreground,#e9edf4);" +
@@ -373,6 +391,9 @@
     cloud: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" ' +
       'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M4.6 12.4h6.9a2.6 2.6 0 0 0 .5-5.2 4 4 0 0 0-7.7-.6 2.7 2.7 0 0 0 .3 5.8z"/></svg>',
+    db: '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.4" stroke-linecap="round" aria-hidden="true">' +
+      '<ellipse cx="8" cy="3.8" rx="5.4" ry="2.1"/><path d="M2.6 3.8v8.4c0 1.16 2.4 2.1 5.4 2.1s5.4-.94 5.4-2.1V3.8"/><path d="M2.6 8c0 1.16 2.4 2.1 5.4 2.1S13.4 9.16 13.4 8"/></svg>',
     gauge: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" ' +
       'stroke-width="1.4" stroke-linecap="round" aria-hidden="true">' +
       '<path d="M2.4 11.6a6 6 0 1 1 11.2 0"/><path d="M8 11.6 10.7 7.4"/></svg>',
@@ -394,6 +415,120 @@
     return e;
   }
   function divider() { return el("span", "tokmon-div"); }
+
+  /* ---------- 每轮用量小条：挂在助手消息操作栏（复制/赞/踩）末尾 ---------- */
+  var turnCard = null, turnCardAnchor = null;
+  function closeTurnCard() {
+    if (turnCard) { turnCard.remove(); turnCard = null; }
+    turnCardAnchor = null;
+  }
+  function fmtClock(ms) {
+    var d = new Date(ms || 0);
+    return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+  }
+  function fmtDur(ms) {
+    if (!ms || ms < 0) return "—";
+    var sec = Math.round(ms / 1000);
+    if (sec < 60) return sec + "s";
+    return Math.floor(sec / 60) + "m" + ("0" + (sec % 60)).slice(-2) + "s";
+  }
+  function buildTurnCard(t, anchor) {
+    closeTurnCard();
+    var c = el("div", "tokmon-turn-card");
+    var head = el("div", "tc-head");
+    head.appendChild(el("span", null, "本轮用量"));
+    head.appendChild(el("span", null, fmtTok(t.total) + " tok"));
+    c.appendChild(head);
+    function row(k, v) {
+      var r = el("div", "tc-row");
+      r.appendChild(el("span", null, k));
+      r.appendChild(el("span", null, v));
+      c.appendChild(r);
+    }
+    if (t.model) row("模型", t.model);
+    row("缓存命中", fmtPct(t.cacheHitRate));
+    row("未缓存输入", fmtTok(t.uncachedInput) + " tok");
+    row("缓存读取", fmtTok(t.cacheRead) + " tok");
+    row("输出", fmtTok(t.output) + " tok");
+    row("耗时", fmtDur(t.durationMs));
+    row("请求数", String(t.requests || 0));
+    document.body.appendChild(c);
+    var r = anchor.getBoundingClientRect();
+    var cw = c.offsetWidth, ch = c.offsetHeight;
+    var left = Math.max(8, Math.min(r.left, window.innerWidth - cw - 8));
+    var top = r.top - ch - 8;
+    if (top < 8) top = Math.min(r.bottom + 8, window.innerHeight - ch - 8);
+    c.style.left = left + "px";
+    c.style.top = Math.max(8, top) + "px";
+    turnCard = c;
+    turnCardAnchor = anchor;
+  }
+  var __turnScan = { sig: "", want: 0, chips: 0 };
+  function findActionRow(block) {
+    /* 行缓存：React 极少替换操作栏行；失效（断连）时才重新查 */
+    var row = block.__tokmonRow;
+    if (row && row.isConnected && row.querySelector('button[aria-label="赞"],button[title="赞"]')) return row;
+    /* 操作栏 = 含 赞/踩 按钮的行（代码块的复制按钮不带这些），从块末尾找避免命中文内按钮 */
+    var btns = block.querySelectorAll('button[aria-label="赞"],button[aria-label="踩"],button[title="赞"],button[title="踩"]');
+    if (!btns.length) { block.__tokmonRow = null; return null; }
+    row = btns[btns.length - 1].parentElement;
+    block.__tokmonRow = row;
+    return row;
+  }
+  function ensureTurnChip(row, t) {
+    var chip = row.__tokmonTurn;
+    if (chip && chip.parentElement === row && chip.__turnId === t.turnId) return chip;
+    if (chip && turnCardAnchor === chip) closeTurnCard();   /* 换轮后旧浮层数据过期 */
+    if (!chip || chip.parentElement !== row) {
+      chip = el("span", "tokmon-turn");
+      chip.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (turnCardAnchor === chip) { closeTurnCard(); return; }
+        buildTurnCard(chip.__t, chip);
+      });
+      row.appendChild(chip);
+      row.__tokmonTurn = chip;
+    }
+    chip.__turnId = t.turnId;
+    chip.__t = t;
+    chip.title = "本轮用量 " + fmtTok(t.total) + " tok，点击查看明细";
+    chip.textContent = "";
+    chip.insertAdjacentHTML("afterbegin", ICONS.db);
+    chip.appendChild(el("span", null, "用量 " + fmtTok(t.total) + " tok · " + fmtClock(t.completedAt)));
+    return chip;
+  }
+  function scanTurnChips(sess) {
+    var turns = (sess && sess.turns) || [];
+    var sig = (turns.length ? turns[0].turnId + ":" + turns.length : "");
+    var blocksAll = document.querySelectorAll('div[class*="group/assistant-turn"]');
+    /* 早退：数据签名、块数、现存小条数都没变（React 也没删）就跳过整轮扫描 */
+    var live = document.querySelectorAll(".tokmon-turn").length;
+    if (sig === __turnScan.sig && blocksAll.length === __turnScan.blocks &&
+        live === __turnScan.chips) return;
+    __turnScan.sig = sig;
+    __turnScan.blocks = blocksAll.length;
+    /* 只对「有操作栏的完成块」从新到旧对齐：正在生成的块没有 赞/踩 行，
+     * 直接跳过（旧逻辑按块数从末尾硬对齐，生成中的块会占坑导致
+     * 最新完成轮的小条消失、其余整体错位一条）。 */
+    var mapped = [];
+    for (var b = blocksAll.length - 1; b >= 0 && mapped.length < turns.length; b--) {
+      var row = findActionRow(blocksAll[b]);
+      if (row) mapped.push({ row: row, block: blocksAll[b] });
+    }
+    var mappedSet = {};
+    for (var k = 0; k < mapped.length; k++) {
+      ensureTurnChip(mapped[k].row, turns[k]);
+      mappedSet[mapped[k].block.__tokmonId || (mapped[k].block.__tokmonId = "t" + k)] = 1;
+    }
+    /* 未映射的块清掉旧小条（生成中块/超出数据窗口/切会话防串数据） */
+    for (var j = 0; j < blocksAll.length; j++) {
+      var blk = blocksAll[j];
+      if (mappedSet[blk.__tokmonId]) continue;
+      var r2 = blk.__tokmonRow;
+      if (r2 && r2.__tokmonTurn) { r2.__tokmonTurn.remove(); r2.__tokmonTurn = null; }
+    }
+    __turnScan.chips = document.querySelectorAll(".tokmon-turn").length;
+  }
   /* 清空条内容但保留内嵌 <style>——CSS 挂在条内部（防 React 清理 head），
    * 之前无条件清空会把样式表一起删掉，导致整条退回默认样式。 */
   function clearBar(bar) {
@@ -930,12 +1065,23 @@
       var okN = remoteOk, errN = remoteErr;
       var remoteTip = ["远程监控",
         "成功查询 " + okN + " / 共 " + remotes.length + " 台 SSH 主机。绿点=全部正常，红点=有失败。"];
+      /* 数据年龄：远端休眠/网络慢时 ageMs 增大，用琥珀点 + 「Xs」让慢得可见 */
+      var minAge = Infinity;
+      remotes.forEach(function (r) {
+        if (r.ok && r.ageMs != null && r.ageMs < minAge) minAge = r.ageMs;
+      });
+      var staleMs = (minAge === Infinity) ? null : minAge;
+      var stale = staleMs != null && staleMs > 5000;
       if (bestTps > 0) remoteTip.push("远端窗口速率 " + fmtTps(bestTps) + " t/s（该主机全部会话）。");
+      if (stale) remoteTip.push("远端数据更新于 " + Math.round(staleMs / 1000) + " 秒前（远端休眠或网络慢时增大，本地显示的是最后一次成功值）。");
       if (errN) remoteTip.push("错误：" + errTxt.slice(0, 120));
       else remoteTip.push("点击右侧滑杆查看各主机明细。");
+      var unitParts = [];
+      if (stale) unitParts.push(Math.round(staleMs / 1000) + "s");
+      if (bestTps > 0) unitParts.push(fmtTps(bestTps) + " t/s");
       setGroup(ui.remote, okN + "/" + remotes.length,
-        bestTps > 0 ? "· " + fmtTps(bestTps) + " t/s" : "", {
-          dot: errN ? "#f87171" : (okN ? "#4ade80" : "#8791a3"),
+        unitParts.length ? "· " + unitParts.join(" · ") : "", {
+          dot: errN ? "#f87171" : (stale ? "#fbbf24" : (okN ? "#4ade80" : "#8791a3")),
           err: errN > 0,
           tip: remoteTip
         });
@@ -946,6 +1092,7 @@
     }
 
     refreshOpenTip(bar);
+    scanTurnChips(mine);   /* 每轮用量小条跟随当前会话 */
   }
 
   /* ---------- 实例：一个 composer 一条（优先嵌入输入卡片内部，兜底 fixed 悬浮） ---------- */
@@ -1101,6 +1248,13 @@
   }
   document.addEventListener("mousemove", onPointerMove, true);
   window.__tokmonPointerHandler = onPointerMove;
+
+  document.addEventListener("mousedown", function (e) {
+    if (turnCard && !turnCard.contains(e.target) &&
+        !(turnCardAnchor && turnCardAnchor.contains(e.target))) closeTurnCard();
+  }, true);
+  window.addEventListener("scroll", function () { closeTurnCard(); }, true);
+  window.addEventListener("resize", function () { closeTurnCard(); });
 
   refreshSelectedModel();
   tick();

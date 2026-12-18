@@ -28,13 +28,12 @@ DEFAULTS = {
     "python_path": "",             # 主进程数据泵用的 python3 绝对路径（空 = 用 PATH 里的 python3）
     "context_windows": {},         # 模型 -> 上下文窗口覆盖（按模型 id 子串匹配）
     "context_window_default": 0,   # 未匹配时的窗口（0 = 用 ZCode 模型目录默认值）
-    "auto_repair": True,           # macOS：ZCode 更新覆盖 app.asar 后自动重新注入
     "remote": {
         "auto_discover": True,     # 自动读 ~/.zcode/v2/setting.json 的 SSH 工作区记录
         "targets": [],             # 手动目标，见 README；与自动发现按 (user,host,port) 去重，手动优先
         "poll_s": 2,               # watch 面板轮询间隔（秒）
         "timeout_s": 6,            # 单目标 SSH 查询超时（秒）
-        "control_persist_s": 300,  # SSH ControlMaster 复用连接保活（秒）
+        "control_persist_s": 900,  # SSH ControlMaster 复用连接保活（秒）
         "bootstrap": True,         # 自动部署/更新远端 agent.py
         "neg_cache_s": 60,         # 失败目标的负缓存时长（秒）
     }

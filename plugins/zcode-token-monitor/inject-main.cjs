@@ -52,7 +52,13 @@
     try {
       console.error.apply(console, ["[tokmon]"].concat(args));
       var line = "[" + new Date().toISOString() + "] " + args.join(" ") + "\n";
-      if (LOG_SIZE < 262144) { fs.appendFileSync(LOGF, line); LOG_SIZE += line.length; }
+      if (LOG_SIZE >= 262144) {
+        /* 写满 256KB 轮转：保留一份 .1，重新开始（旧逻辑达到上限后永久静音） */
+        try { fs.renameSync(LOGF, LOGF + ".1"); } catch (e) { }
+        LOG_SIZE = 0;
+      }
+      fs.appendFileSync(LOGF, line);
+      LOG_SIZE += line.length;
     } catch (e) { }
   }
   var LOG_SIZE = 0;
@@ -261,7 +267,7 @@
     watchWindows();
     watchDb();
     startServe();
-    setInterval(function () { if (!quitting) poke(); }, 5000);   // 心跳兜底：fs.watch 事件丢失也能 ~5s 刷新
+    setInterval(function () { if (!quitting) poke(); }, 1600);  // 心跳兜底：有远程数据时 1.6s 刷新（空闲远程数据不再等 5s）
   }).catch(function (e) { LOG("whenReady failed: " + e.message); });
 
   app.on("before-quit", function () {

@@ -21,13 +21,12 @@
     ],
     "poll_s": 2,
     "timeout_s": 6,
-    "control_persist_s": 300,
+    "control_persist_s": 900,
     "bootstrap": true,
     "neg_cache_s": 60
   },
   "context_windows": {
     "glm-5.3": 1000000
   },
-  "context_window_default": 0,
-  "auto_repair": true
+  "context_window_default": 0
 }

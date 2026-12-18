@@ -25,10 +25,10 @@ jobs:
         run: python tests/test_data.py
       - name: Context config
         run: python tests/test_model_context.py
-      - name: Config and auto repair
+      - name: Config and auto-attach
         run: |
           python tests/test_config.py
-          python tests/test_auto_repair.py
+          python tests/test_attach_watch.py
 
   syntax:
     runs-on: ubuntu-latest

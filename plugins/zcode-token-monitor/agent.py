@@ -25,8 +25,10 @@ CLI：
   agent.py today|week|sessions 子命令报表
 """
 import argparse
+import glob
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -50,6 +52,20 @@ RATE_LOOKBACK = 20                       # lastTps 回扫上限（first_token_at
 # ZCode 自己的模型配置：provider.*.models.*.limit.context 是用户在模型设置里看到的值
 MODEL_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".zcode", "v2", "config.json")
 PROVIDER_RULES_PATH = os.path.join(os.path.expanduser("~"), ".zcode", "v2", "provider_config.json")
+
+# ZCode 内置模型目录（zcode-builtin.json）：模型设置里没留覆盖规则时，窗口以它为准。
+# 模型设置只保存与内置值不同的项，改回内置值后该模型的规则会被 ZCode 整条删掉。
+# app 包自带一份，运行时又按版本下载刷新到 runtime 目录：取 revision 最高的那份。
+BUILTIN_CATALOG_PATHS = [
+    "/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json",
+    "/opt/ZCode/resources/config/provider/zcode-builtin.json",
+]
+if os.environ.get("LOCALAPPDATA"):
+    BUILTIN_CATALOG_PATHS.append(os.path.join(
+        os.environ["LOCALAPPDATA"], "Programs", "ZCode", "resources", "config", "provider",
+        "zcode-builtin.json"))
+BUILTIN_RUNTIME_GLOB = os.path.join(os.path.expanduser("~"), ".zcode", "v2", "runtime",
+                                    "provider", "*", "*", "endpoint-*", "zcode-builtin.json")
 
 MODEL_RATE_COLS = (
     "id, session_id, turn_id, provider_id, model_id, status, query_source, "
@@ -140,6 +156,31 @@ def cache_hit_rate(cache_read, input_tokens):
 # ---------------------------------------------------------------- 上下文窗口
 
 _MODEL_CTX_CACHE = {"sig": None, "catalog": None}
+_BUILTIN_PATH_CACHE = {"ts": 0.0, "path": None}
+
+
+def _builtin_catalog_path():
+    """内置目录里 revision 最高的那份（并列取 mtime 最新的）；找不到返回 None。
+
+    解析 300KB 的 JSON 只为读 revision，所以最多 30s 找一次；文件内容变化由
+    model_context_catalog 的 mtime 签名兜住。
+    """
+    now = time.time()
+    if now - _BUILTIN_PATH_CACHE["ts"] < 30:
+        return _BUILTIN_PATH_CACHE["path"]
+    _BUILTIN_PATH_CACHE["ts"] = now
+    best, best_key = None, (0, 0)
+    for path in list(BUILTIN_CATALOG_PATHS) + glob.glob(BUILTIN_RUNTIME_GLOB):
+        try:
+            st = os.stat(path)
+            with open(path, "r", encoding="utf-8") as f:
+                revision = int((json.load(f) or {}).get("revision") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if (revision, st.st_mtime_ns) > best_key:
+            best, best_key = path, (revision, st.st_mtime_ns)
+    _BUILTIN_PATH_CACHE["path"] = best
+    return best
 
 
 def _read_json(path):
@@ -161,13 +202,15 @@ def _stat_sig(paths):
     return tuple(sig)
 
 
-def build_model_context_catalog(config_data=None, provider_data=None):
+def build_model_context_catalog(config_data=None, provider_data=None, builtin_data=None):
     """从 ZCode 配置构建上下文窗口目录。
 
     provider_config.json 的模型规则是模型设置界面的当前值，优先级高于
     config.json 的 provider 模型目录（legacy）。返回：
-      scoped:  {(provider_id, model_id) -> (window, source)}
+      scoped:   {(provider_id, model_id) -> (window, source)}
       by_model: {model_id -> (window, source)}
+      patterns: [(modelMatch, window)] —— 内置目录的通配规则，按列表顺序，
+                 仅在以上两处都没命中时兜底（见 resolve_model_context_ex）
     """
     best = {}  # (pid, mid) -> (priority, window, source)
 
@@ -212,20 +255,41 @@ def build_model_context_catalog(config_data=None, provider_data=None):
         cur = by_model.get(mid)
         if cur is None or (pri, win) > (cur[0], cur[1]):
             by_model[mid] = (pri, win, src)
+    # ZCode 内置目录的通配规则：只留写了 contextWindow 的，保留列表顺序
+    patterns = []
+    bconfig = builtin_data.get("config") if isinstance(builtin_data, dict) else None
+    brules = bconfig.get("modelConfigRules") if isinstance(bconfig, dict) else None
+    brules = brules.get("modelRules") if isinstance(brules, dict) else None
+    for rule in brules if isinstance(brules, list) else []:
+        if not isinstance(rule, dict) or not isinstance(rule.get("modelMatch"), str):
+            continue
+        rcfg = rule.get("config")
+        props = rcfg.get("properties") if isinstance(rcfg, dict) else None
+        window = props.get("contextWindow") if isinstance(props, dict) else 0
+        try:
+            window = int(window or 0)
+        except (TypeError, ValueError):
+            continue
+        if window > 0 and rule["modelMatch"]:
+            patterns.append((rule["modelMatch"], window))
+
     return {
         "scoped": scoped,
         "by_model": {mid: (win, src) for mid, (_pri, win, src) in by_model.items()},
+        "patterns": patterns,
     }
 
 
 def model_context_catalog():
     """带 mtime 缓存的目录；模型配置变化后下一次查询自动生效。"""
-    paths = (MODEL_CONFIG_PATH, PROVIDER_RULES_PATH)
+    builtin = _builtin_catalog_path()
+    paths = (MODEL_CONFIG_PATH, PROVIDER_RULES_PATH, builtin or "")
     sig = _stat_sig(paths)
     if _MODEL_CTX_CACHE["sig"] == sig:
         return _MODEL_CTX_CACHE["catalog"]
     catalog = build_model_context_catalog(_read_json(MODEL_CONFIG_PATH),
-                                          _read_json(PROVIDER_RULES_PATH))
+                                          _read_json(PROVIDER_RULES_PATH),
+                                          _read_json(builtin) if builtin else None)
     _MODEL_CTX_CACHE["sig"] = sig
     _MODEL_CTX_CACHE["catalog"] = catalog
     return catalog
@@ -233,7 +297,11 @@ def model_context_catalog():
 
 def resolve_model_context_ex(model_id, provider_id="", catalog=None,
                              user_windows=None, user_default=0):
-    """模型 -> (窗口, 来源)。优先插件显式覆盖，其次该 provider 的模型配置。"""
+    """模型 -> (窗口, 来源)。
+
+    优先插件显式覆盖，其次该 provider 的模型配置，最后按 ZCode 内置目录的
+    通配规则兜底。
+    """
     if not model_id:
         return (0, "")
     model = str(model_id).lower()
@@ -265,11 +333,28 @@ def resolve_model_context_ex(model_id, provider_id="", catalog=None,
         hit = catalog["by_model"].get(model.split("/", 1)[1])
         if hit:
             return hit
+    # 与 ZCode 一致：整串匹配、忽略大小写，列表里靠后的规则覆盖靠前的。
+    # 通配兜底（".*"）只算默认窗口，可被插件的 context_window_default 覆盖。
+    raw_model, hit, fallback = str(model_id), None, None
+    for pattern, win in catalog.get("patterns") or []:
+        try:
+            if not re.fullmatch(pattern, raw_model, re.I):
+                continue
+        except re.error:
+            continue
+        if pattern == ".*":
+            fallback = win
+        else:
+            hit = win
+    if hit:
+        return (hit, "zcode-builtin")
     try:
         user_default = int(user_default or 0)
     except (TypeError, ValueError):
         user_default = 0
-    return (user_default, "default") if user_default > 0 else (0, "")
+    if user_default > 0:
+        return (user_default, "default")
+    return (fallback, "zcode-builtin") if fallback else (0, "")
 
 
 def resolve_model_context(model_id, provider_id="", catalog=None,
@@ -517,6 +602,7 @@ def q_session(con, sid, now_ms=None):
         "todayPeak": today_rate["peak"],
         "todayTps": today_rate["tps"],
         "todayRequests": today_rate["requests"],
+        "turns": q_recent_turns(con, sid),
     }
     if running_row:
         item["runningModel"] = running_row[0]["model_id"]
@@ -617,6 +703,40 @@ def q_delta(con, since_ms, now_ms=None):
     if running["n"] and running["earliest"]:
         delta["runningElapsedSec"] = max(0, (now_ms - running["earliest"]) // 1000)
     return delta
+
+
+def q_recent_turns(con, sid, limit=30):
+    """某会话最近 N 轮（turn_usage 已完成），供每轮用量小条使用。"""
+    limit = max(1, min(100, int(limit)))
+    rows = _rows(con, (
+        "select turn_id, completed_at, duration_ms, model_request_count, "
+        "input_tokens, output_tokens, reasoning_tokens, "
+        "cache_creation_input_tokens, cache_read_input_tokens, computed_total_tokens, "
+        "(select m2.model_id from model_usage m2 where m2.session_id=tu.session_id "
+        " and m2.turn_id=tu.turn_id and m2.status='completed' "
+        " order by m2.completed_at desc, m2.id desc limit 1) model "
+        "from turn_usage tu where session_id=? and status='completed' "
+        "and completed_at is not null order by completed_at desc, turn_id desc limit ?"
+    ), (sid, limit))
+    out = []
+    for r in rows:
+        inp = r["input_tokens"] or 0
+        cread = r["cache_read_input_tokens"] or 0
+        out.append({
+            "turnId": r["turn_id"],
+            "completedAt": r["completed_at"],
+            "durationMs": r["duration_ms"],
+            "requests": r["model_request_count"] or 0,
+            "input": inp,
+            "cacheRead": cread,
+            "uncachedInput": max(0, inp - cread),
+            "cacheWrite": r["cache_creation_input_tokens"] or 0,
+            "output": r["output_tokens"] or 0,
+            "total": r["computed_total_tokens"] or 0,
+            "cacheHitRate": cache_hit_rate(cread, inp),
+            "model": r["model"] or "",
+        })
+    return out
 
 
 def q_models(con, days=7, now_ms=None):
@@ -826,6 +946,17 @@ def serve(remote_poll_s=3.0):
     state = {"remote": {}, "refreshed": 0.0, "sids": frozenset(), "refreshing": False}
     lock = threading.Lock()
 
+    # 独立刷新计时：不依赖请求节奏（空闲时请求稀疏，远程数据也要持续保鲜）。
+    # 用最后一次请求的 sids；会话切换时 maybe_refresh 会立即加刷一次。
+    def refresh_loop():
+        while True:
+            time.sleep(remote_poll_s)
+            with lock:
+                sids = list(state["sids"] or [])
+            maybe_refresh(sids)
+
+    threading.Thread(target=refresh_loop, daemon=True).start()
+
     def target_sig(targets):
         return tuple(sorted(
             (t.key, t.label, t.user or "", t.host or "", t.port, tuple(t.ssh_argv or ()))
@@ -877,7 +1008,11 @@ def serve(remote_poll_s=3.0):
                 state["refreshing"] = False
 
     def maybe_refresh(sids):
-        """按节流策略触发后台刷新；会话集合变化时立即刷新一次。"""
+        """按节流策略触发后台刷新；会话集合变化时立即刷新一次。
+
+        有失败/缺失的远程目标时用 1s 短周期探测恢复（负缓存退避后很快重试），
+        全部健康时回到 poll_s 正常节奏。
+        """
         targets = runtime["targets"]
         if not targets:
             with lock:
@@ -888,11 +1023,19 @@ def serve(remote_poll_s=3.0):
             if state["refreshing"]:
                 return
             same = frozenset(sids) == state["sids"]
-            if same and now - state["refreshed"] < remote_poll_s:
+            interval = remote_poll_s
+            rem = state["remote"]
+            if not rem or any(not r.get("ok") for r in rem.values()):
+                interval = min(remote_poll_s, 1.0)
+            if same and now - state["refreshed"] < interval:
                 return
             state["refreshing"] = True
         threading.Thread(target=do_refresh, args=(list(sids), list(targets), runtime["cfg"]),
                          daemon=True).start()
+
+    # 启动预热（放在 maybe_refresh 定义之后，避免自由变量尚未绑定的 NameError）：
+    # 不等第一次请求，先把 SSH 复用连接、远端部署校验和数据都备好。
+    threading.Thread(target=lambda: maybe_refresh([]), daemon=True).start()
 
     def collect_models(snap, remote_view):
         pairs = set()

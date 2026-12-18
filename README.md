@@ -2,7 +2,7 @@
 
 **ZCode Token Monitor** — 本地 + SSH 远程的 token 用量与生成速率监控插件。
 
-> **English** — Tokmon is a ZCode plugin that monitors token usage and generation throughput on your machine and across SSH remote hosts. Core features (MCP tool, slash commands, terminal dashboard) never modify client files; the floating status bar is opt-in and can be removed byte-for-byte.
+> **English** — Tokmon is a ZCode plugin that monitors token usage and generation throughput on your machine and across SSH remote hosts. Core features (MCP tool, slash commands, terminal dashboard) never modify client files; the optional floating status bar on macOS also attaches without touching `ZCode.app`.
 
 [![Tests](https://github.com/EV12138/zcode-tokmon/actions/workflows/tests.yml/badge.svg)](https://github.com/EV12138/zcode-tokmon/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -19,13 +19,14 @@ Tokmon（**Tok**en **Mon**itor）把 ZCode 的 token 消耗和生成速度变成
 - **远端自动部署**：首次查询自动把轻量 agent 推到远端 `~/.zcode/token-monitor/agent.py`，SHA256 校验、版本不符自动更新，不需要手工传脚本。
 - **SSH 连接复用**：ControlMaster + ControlPersist，轮询不再每次全新握手；`config.json` / ZCode `setting.json` 变化自动热重载目标，新连的远程工作区无需重启数据泵。
 - **口径可验证**：速率、上下文、今日汇总都有独立 SQL 交叉校验和单元测试，不靠"看起来差不多"。
-- **可选悬浮条**：想要输入框下方的实时监控栏再显式安装；卸载后 `app.asar` 与官方版本逐字节一致（sha256 往返验证）。
+- **可选悬浮条**：输入框下方的实时监控栏，通过 macOS 后台服务在 ZCode 启动后自动挂载，**不修改 `ZCode.app` 任何文件**，官方升级后照常生效，也不会触发 Gatekeeper「已损坏」拦截。
 
 ## 功能
 
 - **实时速率**：⚡ tok/s，按当前会话精确取值；生成中脉冲提示；缓存命中率直接反映输入复用情况。
 - **会话累计**：💬 当前会话累计 token（不含子代理，子代理是独立会话）。
-- **上下文长度**：⏱ 最近一次完成请求的输入 token（含缓存读），即下一轮的基础上下文；窗口取自 **ZCode 模型设置里该模型自己的上下文长度**（模型规则优先、provider 模型目录兜底，按 provider + model 精确匹配），显示 `已用 / 配置窗口 · 实际百分比`；数字和颜色都按实际占用率计算，按 5 档预警。**在当前聊天窗口切换模型后立即按新模型的窗口重算**，不用等下一条请求或新建会话。
+- **上下文长度**：⏱ 最近一次完成请求的输入 token（含缓存读），即下一轮的基础上下文；窗口取自 **ZCode 模型设置里该模型自己的上下文长度**（模型规则优先、provider 模型目录其次，都没有时回退到 ZCode 内置目录 `zcode-builtin.json`），显示 `已用 / 配置窗口 · 实际百分比`；数字和颜色都按实际占用率计算，按 5 档预警。**在当前聊天窗口切换模型后立即按新模型的窗口重算**，不用等下一条请求或新建会话。
+- **每轮用量小条**：助手消息操作栏末尾显示该轮 token 用量，点击展开输入/缓存读/未缓存输入/输出、缓存命中率与耗时明细。
 - **模型 / 请求明细**：`/usage models` 按模型聚合请求数、输入/输出/缓存、缓存命中率、平均 TTFT；`/usage recent` 看最近 N 次请求的速率、TTFT、重试、工具调用。
 - **分源今日**：📦 当前会话所在数据源的今日总量（本地或远端主机）。
 - **全部今日**：🌐 本机 + 所有可达 SSH 远程主机的今日合计，远程失败时标黄并提示。
@@ -71,26 +72,24 @@ cd zcode-tokmon
 
 ## 使用
 
-### 悬浮状态条（可选）
+### 悬浮状态条（可选，macOS）
 
-输入框下方的实时监控栏，包含上面提到的全部数据。安装/卸载是显式命令，不会自动注入：
+输入框下方的实时监控栏，包含上面提到的全部数据。**不修改 `ZCode.app`**：后台服务 `watch.py`（LaunchAgent `ai.tokmon.attach`）在 ZCode 启动后几秒内，让主进程临时开启仅监听 `127.0.0.1:9229` 的调试接口，用 `attach.py` 把 `inject-main.cjs` 挂进主进程并补报当前会话，随后立即关闭调试接口。
 
 ```bash
-python3 <插件目录>/patch_asar.py install   # 注入 + 安装 macOS 自修复代理，随后完全退出并重开 ZCode
-python3 <插件目录>/patch_asar.py install --no-auto-repair  # 只注入，不装代理
-python3 <插件目录>/patch_asar.py check     # 检查注入与运行时一致性
-python3 <插件目录>/patch_asar.py remove    # 剥离注入并卸载自修复代理
+python3 "<插件目录>/watch.py" install    # 同步运行时到 ~/.zcode/token-monitor/ 并安装后台自动挂载服务
+python3 ~/.zcode/token-monitor/watch.py status    # 查看服务与 ZCode 挂载状态
+python3 ~/.zcode/token-monitor/watch.py uninstall # 停止并卸载后台服务（不影响正在运行的 ZCode）
 ```
 
-也可以在会话里用 `/usage-bar install|remove|check`。
+也可以在会话里用 `/usage-bar install|uninstall|status`（兼容旧参数 `remove|check`）。
 
 说明：
 
-- 只改 `app.asar` 入口尾部一行 `[tokmon]` 标记的 dynamic import，不备份、不覆盖其它工具注入。
-- **ZCode 更新覆盖 `app.asar` 后，自修复代理会自动重新注入**（macOS）：代理监听 `app.asar`，60 秒内重新注入；如果更新后的 ZCode 已经先启动，且刚启动 5 分钟内、没有正在生成的请求，会自动重启一次让注入生效。
-- 代理连续 3 次/10 分钟仍无法稳定时会熔断并通知，避免更新回滚造成无限重启。
-- 运行时文件在 `~/.zcode/token-monitor/`，日志在 `inject.log`；自修复日志在 `auto-repair.log`。
-- 不想用代理可以在 install 时加 `--no-auto-repair`，或之后跑 `patch_asar.py remove` 卸载；临时停用可把 config 的 `auto_repair` 设为 `false`。
+- 已在运行的 ZCode 想立刻挂上、不想重启：`kill -USR1 <ZCode 主进程 pid> && python3 ~/.zcode/token-monitor/attach.py`。
+- 首次从「应用程序」打开 ZCode 时，macOS 若询问「是否打开」，点「打开」即可；从只读安装镜像（`.dmg`）里运行的 ZCode 同样支持。
+- **不再使用 `app.asar` 注入**：修改过 `app.asar` 的 ZCode 会被 macOS Gatekeeper 判为「已损坏」，因此 1.1.22 起移除了 `patch_asar.py` 与 `auto_repair.py`。
+- 运行时文件在 `~/.zcode/token-monitor/`，挂载日志在 `watch.log`，数据泵日志在 `inject.log`（超过 256KB 自动轮转一份 `.1`）。
 
 ### 命令
 
@@ -104,7 +103,7 @@ python3 <插件目录>/patch_asar.py remove    # 剥离注入并卸载自修复�
 | `/usage remote` | 所有 SSH 远程主机的用量与速率 |
 | `/usage all` | 本地 + 远程汇总 |
 | `/usage-watch` | 终端实时面板（会话内跑 10 秒快照） |
-| `/usage-bar install\|remove\|check` | 管理悬浮状态条 |
+| `/usage-bar install\|uninstall\|status` | 管理悬浮状态条（兼容 `remove\|check`） |
 
 ### MCP 工具
 
@@ -153,7 +152,7 @@ python3 "$D/cli.py" remote         # 远程报表
     ],
     "poll_s": 2,
     "timeout_s": 6,
-    "control_persist_s": 300,
+    "control_persist_s": 900,
     "bootstrap": true,
     "neg_cache_s": 60
   }
@@ -163,8 +162,7 @@ python3 "$D/cli.py" remote         # 远程报表
 - `auto_discover: true` 会读取 ZCode 的 `~/.zcode/v2/setting.json`，自动发现连过的 SSH 远程工作区（跳过密码型连接）。
 - `targets` 手动目标优先于自动发现；支持跳板机等自定义 `ssh` argv。
 - `python_path` 可指定数据泵使用的 Python 绝对路径（Electron 主进程 PATH 较瘦时有用）。
-- `context_windows` 可覆盖模型上下文窗口（按模型 id 子串匹配，优先级高于 ZCode 模型配置）；`context_window_default` 是模型配置里找不到时使用的默认窗口（0 = 不回退）。
-- `auto_repair`（默认 `true`，macOS）控制自修复代理；设为 `false` 后代理只检查、不再重新注入。
+- `context_windows` 可覆盖模型上下文窗口（按模型 id 子串匹配，优先级高于 ZCode 模型配置）；`context_window_default` 是内置目录也没匹配到时使用的默认窗口（0 = 用 ZCode 内置目录，含 `.*` 默认窗口）。
 
 完整示例见 [`config.example.json`](config.example.json)。
 
@@ -172,7 +170,7 @@ python3 "$D/cli.py" remote         # 远程报表
 
 - **速率** = `output_tokens ÷ 生成时长`；有思考段（`reasoning_tokens>0`）或 Claude 系模型从 `started_at` 起算，否则从 `first_token_at` 起算；窗口守卫 200ms～1h；最近 5 条有效样本加权。
 - **峰值** = 最近 5 条完成请求中的最高单条 tok/s；**今日均速** = 当前会话当天（本地零点起）所有完成请求的加权平均（总输出 ÷ 总生成时长）；**今日峰值** = 当天所有完成请求中的最高单条 tok/s。提示里的「N 次请求」是会话总数，不是峰值范围。
-- **上下文长度** = 最近一次完成请求的 `input_tokens`（含缓存读），即下一轮的基础上下文；窗口优先读取 ZCode 模型设置中该模型自己的上下文长度（`provider_config.json` 模型规则，回退到 `config.json` 的 `limit.context`），按 provider + model 精确匹配；本地和 SSH 远端各自使用本机的模型配置。
+- **上下文长度** = 最近一次完成请求的 `input_tokens`（含缓存读），即下一轮的基础上下文；窗口优先读取 ZCode 模型设置中该模型自己的上下文长度（`provider_config.json` 模型规则 → `config.json` 的 `limit.context` → ZCode 内置目录 `zcode-builtin.json` 的 `modelRules` 正则，按列表顺序整串匹配、忽略大小写），按 provider + model 精确匹配；本地和 SSH 远端各自使用本机的模型配置。
 - **上下文占用率**的数字和颜色都按实际占用率计算，不再有起算点偏移。
 - **缓存命中率** = `cache_read / input`；输入本身已含缓存读，所以命中率高通常意味着更低的延迟和成本。
 - **颜色分级**：速率 `<15` 深红、`15~30` 橙红、`30~50` 琥珀、`50~80` 黄绿、`80~150` 翠绿、`>150` 青色；上下文占用 `<30%` 绿、`30~50%` 黄绿、`50~70%` 琥珀、`70~85%` 橙红、`≥85%` 深红。
@@ -200,7 +198,7 @@ ZCode 本地 db.sqlite（只读）
 
 - **agent.py** 单文件同时是本地查询库和远端 agent（零依赖）。
 - **remote.py** 负责目标发现、SSH 复用、自动部署、并行查询。
-- **inject-main.cjs** 只在悬浮条安装后由 `app.asar` 入口加载；数据泵常驻、后台刷新远程，不阻塞 UI。
+- **inject-main.cjs** 由 `watch.py` + `attach.py` 在 ZCode 启动后挂入（不改 `app.asar`）；数据泵常驻、后台刷新远程，不阻塞 UI。
 - **overlay.js** 渲染进程注入，只更新数值不重建 DOM，避免布局抖动。
 
 ## 安全与隐私
@@ -209,7 +207,7 @@ ZCode 本地 db.sqlite（只读）
 - 用量数据只在本机与你自己配置的 SSH 主机之间流动，不上传任何第三方服务。
 - SSH 强制 `BatchMode=yes`，不强解密/复用宿主保存的密码或加密私钥；密码型连接会被跳过或失败提示。
 - 远端 agent 是纯标准库脚本，部署前做 SHA256 校验。
-- 悬浮条是显式 opt-in；`remove` 后 `app.asar` 与官方版本逐字节一致（sha256 往返验证）。
+- 悬浮条是显式 opt-in，全程不修改 `ZCode.app`；临时调试接口仅绑定 `127.0.0.1:9229`，挂载完成立即关闭。
 - 不收集遥测、不联网上报。
 
 ## 测试
@@ -238,7 +236,7 @@ node --check plugins/zcode-token-monitor/inject-main.cjs
 # 测试
 python3 tests/test_rate.py && python3 tests/test_data.py
 python3 tests/test_config.py && python3 tests/test_model_context.py
-python3 tests/test_auto_repair.py
+python3 tests/test_attach_watch.py
 ```
 
 提交流程：fork → 开分支 → 改代码 + 补测试 → PR。欢迎 issue 反馈数据口径、兼容性或新主机场景。
@@ -248,12 +246,13 @@ python3 tests/test_auto_repair.py
 - **远端数据时有时无**：看 `~/.zcode/token-monitor/inject.log` 是否反复出现 `serve exited`。1.0.0 起 SSH 子进程不再继承数据泵 stdin，正常情况下应只有一次 `serve started`。
 - **远端查询失败**：先跑 `ssh user@host 'echo ok'`，确认免密；失败目标有 60s 负缓存，等一会或重跑即重试。
 - **远端无速率/会话**：远端近 30 分钟没有 ZCode 请求时属正常。
-- **状态条不出现**：跑 `patch_asar.py check`，确认「已注入」且运行时一致；完全退出并重开 ZCode。macOS 可跑 `~/.zcode/token-monitor/auto_repair.py status` 看自修复代理是否在运行。
-- **ZCode 更新后状态条消失**：正常情况下自修复代理会自动处理；若没有恢复，看 `auto-repair.log`，或重跑 `patch_asar.py install`。
+- **状态条不出现**：跑 `python3 ~/.zcode/token-monitor/watch.py status`，确认 `loaded: yes` 且 ZCode 进程为 `attached`；看 `~/.zcode/token-monitor/watch.log` 与 `inject.log`。若曾在旧版本装过 `ai.tokmon.repair`（`app.asar` 注入自修复代理），请先卸载它（`launchctl bootout gui/$(id -u)/ai.tokmon.repair; rm -f ~/Library/LaunchAgents/ai.tokmon.repair.plist`），避免它再次改动 ZCode。
+- **ZCode 提示「已损坏」**：通常是旧版 `patch_asar.py` 注入后被 Gatekeeper 拦截。用安装镜像里原版的 `app.asar` 恢复 `/Applications/ZCode.app/Contents/Resources/app.asar`（或重装 ZCode），再改用 `watch.py install`。
 - **库结构漂移**：ZCode 升级若改了 `model_usage` 表结构，工具会返回明确错误，更新插件即可。
 
 ## 版本历史
 
+- **1.1.22** — 悬浮条改为后台自动挂载（`watch.py` + `attach.py`），不再修改 `app.asar`，移除 `patch_asar.py`/`auto_repair.py`；上下文窗口回退到 ZCode 内置目录，设置与内置值一致导致规则被清理时百分比不再消失；每轮用量小条、远端空闲刷新与失败退避、`inject.log` 轮转（合并 1.1.16–1.1.21 本地改动）；修复数据泵启动预热线程 `NameError`。
 - **1.1.15** — 新增当前会话「今日均速」（当天所有完成请求的加权平均），与「今日峰值」并列显示。
 - **1.1.14** — 速率提示说明峰值口径（最近 5 条完成请求），并新增当前会话「今日最高峰值」；任务执行/条重建时悬停提示更稳定。
 - **1.1.13** — macOS 自修复代理：ZCode 更新覆盖 `app.asar` 后自动重新注入，必要时自动重启一次；`install` 默认安装，`remove` 自动卸载。

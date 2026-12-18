@@ -2,6 +2,36 @@
 
 All notable changes to Tokmon are documented here.
 
+## 1.1.22 — 2026-12-18
+
+- **Floating status bar without touching `ZCode.app` (macOS)**: new `watch.py`
+  (LaunchAgent `ai.tokmon.attach`) + `attach.py` attach `inject-main.cjs` into a
+  running ZCode main process via Electron's temporary local inspector channel
+  (`SIGUSR1` on macOS), seed the active session id, and immediately close the
+  inspector. Survives ZCode updates and never trips Gatekeeper ("app is damaged").
+- **Removed `app.asar` injection**: `patch_asar.py` and `auto_repair.py` are
+  retired; modified ZCode bundles are rejected by Gatekeeper on macOS and the old
+  rollback repack was not guaranteed to be byte-identical.
+- **Context-window fallback to ZCode's built-in catalog**: when no personal or
+  legacy model rule sets `contextWindow` (e.g. ZCode prunes a rule once it matches
+  the built-in value), resolve the window from the highest-revision
+  `zcode-builtin.json` using the same ordered, case-insensitive full-match
+  semantics as ZCode, so the context percentage no longer disappears.
+- **Per-turn usage chips** (unreleased 1.1.16–1.1.21): completed turns from
+  `turn_usage` appear as compact chips in assistant action rows with a hover/click
+  detail card (input, cache read/write, uncached input, output, duration, hit rate).
+- **Remote freshness & recovery**: startup warm-up + independent background
+  refresh loop keeps remote data fresh while idle; 1 s probing for failing targets
+  with exponential backoff (5 s → 10 s → 20 s → 40 s → `neg_cache_s`); default
+  `control_persist_s` raised to 900 s; pump heartbeat 1.6 s.
+- **Log rotation**: `inject.log` rotates at 256 KB (keeping one `.1` file)
+  instead of going silent once full.
+- **Fix**: start the `serve()` remote warm-up thread after `maybe_refresh` is
+  defined, eliminating a startup `NameError` in `inject.log`.
+- **Tests**: replaced `test_auto_repair.py` with `test_attach_watch.py`, extended
+  `test_model_context.py` for built-in fallback, and added `turn_usage` coverage
+  to `test_data.py`.
+
 ## 1.1.15 — 2026-10-21
 
 - Added the current session's today average speed: weighted average of all

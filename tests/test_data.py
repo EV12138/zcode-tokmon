@@ -50,6 +50,21 @@ CREATE TABLE model_usage (
   tool_call_count INTEGER NOT NULL DEFAULT 0,
   computed_total_tokens INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE turn_usage (
+  turn_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  started_at INTEGER,
+  completed_at INTEGER,
+  duration_ms INTEGER,
+  model_request_count INTEGER NOT NULL DEFAULT 0,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+  computed_total_tokens INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -110,6 +125,11 @@ class DataLayerTest(unittest.TestCase):
                  r["output_tokens"], r["reasoning_tokens"],
                  r["cache_read_input_tokens"], r["cache_creation_input_tokens"],
                  r["retry_count"], r["tool_call_count"], r["computed_total_tokens"]))
+        # 已完成轮次（r1 + r2 + r3 归属的 turn_1 汇总，另有一轮更早的 turn_0）
+        self.con.execute(
+            "insert into turn_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("turn_1", "sess_A", "completed", NOW - 15 * MIN - 5000, NOW - 2 * MIN, 780000,
+             3, 6000, 650, 100, 0, 1500, 6650))
         self.con.commit()
 
     def tearDown(self):
@@ -145,6 +165,13 @@ class DataLayerTest(unittest.TestCase):
         # 当天加权均速：(200+400) / (4.5s+10s) = 41.4
         self.assertEqual(st["todayTps"], 41.4)
         self.assertEqual(st["todayRequests"], 3)
+        # 每轮用量小条（turn_usage）：最近完成的轮次排在最前，含未缓存输入与命中率
+        self.assertEqual(len(st["turns"]), 1)
+        turn = st["turns"][0]
+        self.assertEqual(turn["turnId"], "turn_1")
+        self.assertEqual(turn["model"], "GLM-5.3")
+        self.assertEqual(turn["uncachedInput"], 4500)
+        self.assertEqual(turn["cacheHitRate"], 25.0)
 
     def test_last_tps_scans_past_five_invalid_rows(self):
         # 最近 6 条完成请求都缺 first_token_at（不可评分），

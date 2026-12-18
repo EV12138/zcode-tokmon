@@ -26,7 +26,7 @@ import config as cfg_mod  # noqa: E402
 SETTING_PATH = os.path.join(os.path.expanduser("~"), ".zcode", "v2", "setting.json")
 REMOTE_AGENT_DIR = "~/.zcode/token-monitor"
 CONTROL_PATH = "~/.ssh/cm-tokmon-%r@%h:%p"
-NEG_CACHE = {}  # key -> 失败时间戳
+NEG_CACHE = {}  # key -> [失败时间戳, 连续失败次数]：退避重试，瞬时抖动 5s 即恢复
 
 SID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 
@@ -50,7 +50,7 @@ class Target(object):
         # ssh argv 型目标（跳板机等）没有 host 字段：用 label/argv 去重，避免键冲突
         return "argv:%s" % (self.label or " ".join(self.ssh_argv or []))
 
-    def base_argv(self, persist_s=300):
+    def base_argv(self, persist_s=900):
         common = [
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=6",
@@ -214,7 +214,7 @@ def ensure_agent(target, cfg, force=False):
     if not rcfg.get("bootstrap", True) and not force:
         return True, None
     timeout = rcfg.get("timeout_s", 6)
-    persist = rcfg.get("control_persist_s", 300)
+    persist = rcfg.get("control_persist_s", 900)
     want = _local_agent_sha()
     if not force and _VERIFIED.get(target.key) == want:
         return True, None
@@ -245,6 +245,13 @@ def ensure_agent(target, cfg, force=False):
     return True, None
 
 
+def neg_backoff(fails, cap_s):
+    """连续失败退避：5s → 10s → 20s → 40s → 上限。首次失败只等 5 秒即重试。"""
+    if fails <= 1:
+        return 5
+    return int(min(5 * (2 ** (fails - 1)), cap_s))
+
+
 def query_target(target, cfg, since_ms=None, sids=None):
     """查询单个目标。返回 dict：{ok, latency_ms, data|error}。
 
@@ -252,18 +259,26 @@ def query_target(target, cfg, since_ms=None, sids=None):
     """
     rcfg = cfg.get("remote", {})
     timeout = rcfg.get("timeout_s", 6)
-    persist = rcfg.get("control_persist_s", 300)
+    persist = rcfg.get("control_persist_s", 900)
     neg_s = rcfg.get("neg_cache_s", 60)
     now = time.time()
-    fail_at = NEG_CACHE.get(target.key)
-    if fail_at is not None and now - fail_at < neg_s:
-        return {"ok": False, "error": "negative cache (recent failure, %ds left)"
-                % int(neg_s - (now - fail_at)), "latency_ms": None}
+    entry = NEG_CACHE.get(target.key)
+    if entry is not None:
+        fail_at, fails = entry[0], entry[1]
+        backoff = neg_backoff(fails, neg_s)
+        if now - fail_at < backoff:
+            return {"ok": False, "error": "negative cache (recent failure, %ds left)"
+                    % int(backoff - (now - fail_at)), "latency_ms": None}
+
+    def _fail(err):
+        prev = NEG_CACHE.get(target.key)
+        fails = (prev[1] + 1) if prev else 1
+        NEG_CACHE[target.key] = [now, fails]
+        return {"ok": False, "error": err, "latency_ms": None}
 
     ok, err = ensure_agent(target, cfg)
     if not ok:
-        NEG_CACHE[target.key] = now
-        return {"ok": False, "error": err, "latency_ms": None}
+        return _fail(err)
 
     cmd = "env ZCODE_TOKMON_CHILD=1 python3 %s/agent.py --json" % REMOTE_AGENT_DIR
     if since_ms is not None:
@@ -275,7 +290,7 @@ def query_target(target, cfg, since_ms=None, sids=None):
     out, err, rc = _run_ssh(target, cmd, timeout, persist)
     latency = int((time.monotonic() - t0) * 1000)
     if rc != 0:
-        NEG_CACHE[target.key] = now
+        _fail("ssh rc=%d: %s" % (rc, (err or "")[:160]))
         _VERIFIED.pop(target.key, None)   # 可能 agent 文件被删/不可执行：下轮重新校验部署
         target.last_error = "ssh rc=%d: %s" % (rc, (err or "")[:160])
         return {"ok": False, "error": target.last_error, "latency_ms": latency}
@@ -290,7 +305,7 @@ def query_target(target, cfg, since_ms=None, sids=None):
             except ValueError:
                 continue
     if data is None:
-        NEG_CACHE[target.key] = now
+        _fail("no JSON in output: %s" % (out or "")[:120])
         _VERIFIED.pop(target.key, None)
         target.last_error = "no JSON in output: %s" % (out or "")[:120]
         return {"ok": False, "error": target.last_error, "latency_ms": latency}
@@ -322,4 +337,4 @@ def query_all(targets, cfg, since_ms=None, sids=None):
 
 def close_all(targets, cfg):
     for t in targets:
-        close_master(t, cfg.get("remote", {}).get("control_persist_s", 300))
+        close_master(t, cfg.get("remote", {}).get("control_persist_s", 900))
