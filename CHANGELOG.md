@@ -2,6 +2,13 @@
 
 All notable changes to Tokmon are documented here.
 
+## 1.1.23 — 2026-12-22
+
+- Rate color tiers simplified from 6 tiers to 4: 慢 (<80 t/s, amber), 良好
+  (80~160 t/s, lime), 快 (160~240 t/s, green), 极快 (≥240 t/s, cyan). Integer
+  boundaries go to the higher tier; "极慢" and "一般" tiers removed.
+- Added `tests/test_rate_tiers.cjs` to CI for rate-tier boundary checks.
+
 ## 1.1.22 — 2026-12-18
 
 - **Floating status bar without touching `ZCode.app` (macOS)**: new `watch.py`

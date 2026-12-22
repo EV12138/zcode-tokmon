@@ -47,3 +47,5 @@ jobs:
         run: |
           node --check plugins/zcode-token-monitor/overlay.js
           node --check plugins/zcode-token-monitor/inject-main.cjs
+      - name: Rate tier boundaries
+        run: node tests/test_rate_tiers.cjs

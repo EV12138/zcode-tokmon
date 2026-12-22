@@ -241,23 +241,19 @@
   function hitUnit(p) {
     return (p == null || isNaN(p)) ? "" : "· " + fmtPct(p);
   }
-  /* 速率色阶（用户指定）：极慢 <15 / 慢 15~30 / 一般 30~50 / 良好 50~80 / 快 80~150 / 极快 >150 */
+  /* 速率色阶（用户指定）：慢 <80 / 良好 80~160 / 快 160~240 / 极快 ≥240（整数边界归高一档） */
   var RATE_TIERS = [
-    {max: 15, color: "#DC2626", label: "极慢", range: "< 15 t/s"},
-    {max: 30, color: "#EA580C", label: "慢", range: "15 ~ 30 t/s"},
-    {max: 50, color: "#F59E0B", label: "一般", range: "30 ~ 50 t/s"},
-    {max: 80, color: "#84CC16", label: "良好", range: "50 ~ 80 t/s"},
-    {max: 150, color: "#16A34A", label: "快", range: "80 ~ 150 t/s"},
-    {max: Infinity, color: "#0891B2", label: "极快", range: "> 150 t/s"}
+    {max: 80, color: "#F59E0B", label: "慢", range: "< 80 t/s"},
+    {max: 160, color: "#84CC16", label: "良好", range: "80 ~ 160 t/s"},
+    {max: 240, color: "#16A34A", label: "快", range: "160 ~ 240 t/s"},
+    {max: Infinity, color: "#0891B2", label: "极快", range: "≥ 240 t/s"}
   ];
   function rateTone(tps) {
     if (!tps || tps <= 0) return {color: "", label: "—", range: "暂无数据"};
-    if (tps < 15) return RATE_TIERS[0];
-    if (tps < 30) return RATE_TIERS[1];
-    if (tps < 50) return RATE_TIERS[2];
-    if (tps < 80) return RATE_TIERS[3];
-    if (tps <= 150) return RATE_TIERS[4];
-    return RATE_TIERS[5];
+    if (tps < 80) return RATE_TIERS[0];
+    if (tps < 160) return RATE_TIERS[1];
+    if (tps < 240) return RATE_TIERS[2];
+    return RATE_TIERS[3];
   }
   /* 上下文占用色阶：充足 <50% / 正常 50~70% / 偏高 70~85% / 接近上限 85~95% / 即将超限 >=95% */
   var CONTEXT_TIERS = [
