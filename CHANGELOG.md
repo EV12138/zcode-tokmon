@@ -2,6 +2,10 @@
 
 All notable changes to Tokmon are documented here.
 
+## 1.1.24 — 2026-12-22
+
+- Rename the 80~160 t/s rate tier from "良好" to "一般" (range unchanged).
+
 ## 1.1.23 — 2026-12-22
 
 - Rate color tiers simplified from 6 tiers to 4: 慢 (<80 t/s, amber), 良好

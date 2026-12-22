@@ -241,10 +241,10 @@
   function hitUnit(p) {
     return (p == null || isNaN(p)) ? "" : "· " + fmtPct(p);
   }
-  /* 速率色阶（用户指定）：慢 <80 / 良好 80~160 / 快 160~240 / 极快 ≥240（整数边界归高一档） */
+  /* 速率色阶（用户指定）：慢 <80 / 一般 80~160 / 快 160~240 / 极快 ≥240（整数边界归高一档） */
   var RATE_TIERS = [
     {max: 80, color: "#F59E0B", label: "慢", range: "< 80 t/s"},
-    {max: 160, color: "#84CC16", label: "良好", range: "80 ~ 160 t/s"},
+    {max: 160, color: "#84CC16", label: "一般", range: "80 ~ 160 t/s"},
     {max: 240, color: "#16A34A", label: "快", range: "160 ~ 240 t/s"},
     {max: Infinity, color: "#0891B2", label: "极快", range: "≥ 240 t/s"}
   ];
